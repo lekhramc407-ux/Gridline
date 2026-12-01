@@ -1,0 +1,121 @@
+name: Build Gridline APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: '26.3.11579264'
+          build-tools-version: '34.0.0'
+          packages: |
+            platform-tools
+            platforms;android-34
+            cmake;3.22.1
+
+      - name: Build native C++ target
+        run: |
+          cmake -B build-android \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26
+          cmake --build build-android -j$(nproc)
+
+      - name: Create Android APK wrapper
+        run: |
+          mkdir -p android-apk/app/src/main/java/com/lekhram/gridline
+          mkdir -p android-apk/app/src/main/res/values
+          cat << 'EOF' > android-apk/settings.gradle
+          rootProject.name = "Gridline"
+          include ':app'
+          EOF
+          cat << 'EOF' > android-apk/build.gradle
+          buildscript {
+            repositories {
+              google()
+              mavenCentral()
+            }
+            dependencies {
+              classpath 'com.android.tools.build:gradle:8.2.2'
+            }
+          }
+          allprojects {
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
+          cat << 'EOF' > android-apk/app/build.gradle
+          plugins {
+            id 'com.android.application'
+          }
+          android {
+            namespace 'com.lekhram.gridline'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.lekhram.gridline'
+              minSdk 26
+              targetSdk 34
+              versionCode 1
+              versionName '0.7.8'
+            }
+            buildTypes {
+              release {
+                minifyEnabled false
+              }
+            }
+          }
+          EOF
+          cat << 'EOF' > android-apk/app/src/main/res/values/strings.xml
+          <resources>
+            <string name="app_name">Gridline</string>
+          </resources>
+          EOF
+          cat << 'EOF' > android-apk/app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="@string/app_name" />
+          </manifest>
+          EOF
+          cat << 'EOF' > android-apk/app/src/main/java/com/lekhram/gridline/MainActivity.java
+          package com.lekhram.gridline;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.TextView;
+          public class MainActivity extends Activity {
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              TextView tv = new TextView(this);
+              tv.setText("Gridline ARM64 Engine Build");
+              setContentView(tv);
+            }
+          }
+          EOF
+          mkdir -p android-apk/app/src/main/jniLibs/arm64-v8a
+          find build-android -type f \( -name "*.so" -o -name "gridline*" \) -exec cp {} android-apk/app/src/main/jniLibs/arm64-v8a/ \; || true
+          gradle -p android-apk assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gridline-Android-APK
+          path: android-apk/app/build/outputs/apk/debug/app-debug.apk
+          
